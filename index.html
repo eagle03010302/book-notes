@@ -18,6 +18,8 @@
 <body>
 <svg hidden>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 17a6.5 6.5 0 100-13 6.5 6.5 0 000 13zM15.5 15.5L20 20"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
@@ -30,12 +32,16 @@
 
 <main id="shelf-view">
   <div id="shelf" role="list" aria-label="書櫃"></div>
-  <button id="latest" hidden><span id="latest-text"></span></button>
+  <button id="latest" hidden><span id="latest-text"></span><small id="latest-from"></small></button>
 </main>
 
 <main id="book-view" hidden>
   <header id="book-head">
-    <button id="back" class="icon" aria-label="回書櫃"><svg><use href="#i-back"/></svg></button>
+    <div class="tools">
+      <button id="back" class="icon" aria-label="回書櫃"><svg><use href="#i-back"/></svg></button>
+      <label class="icon" title="拍封面換顏色"><svg><use href="#i-camera"/></svg><input id="recolor" type="file" accept="image/*" capture="environment" aria-label="拍封面換顏色"></label>
+      <button id="done"><svg><use href="#i-check"/></svg>讀完</button>
+    </div>
     <h1 id="book-title"></h1>
     <p id="book-author"></p>
   </header>
@@ -50,7 +56,7 @@
 <footer>
   <label class="side" title="從相簿選"><svg><use href="#i-photos"/></svg><input id="library" type="file" accept="image/*" multiple aria-label="從相簿選照片"></label>
   <label class="shutter" title="拍照"><input id="camera" type="file" accept="image/*" capture="environment" aria-label="拍照"></label>
-  <span class="side"></span>
+  <button id="find" class="side" aria-label="找句子"><svg><use href="#i-search"/></svg></button>
 </footer>
 
 <dialog id="add" aria-label="加入新書">
@@ -63,6 +69,37 @@
     <button class="round" aria-label="加入這本書"><svg><use href="#i-check"/></svg></button>
   </form>
   <p id="add-error" class="error" role="alert"></p>
+</dialog>
+
+<dialog id="editor" class="full" aria-label="這一句">
+  <form id="editor-form">
+    <div class="top">
+      <button type="button" class="icon" data-close aria-label="關閉"><svg><use href="#i-x"/></svg></button>
+      <button class="save">存</button>
+    </div>
+    <textarea id="edit-text" class="serif" aria-label="句子" rows="1" required></textarea>
+    <div id="edit-more">
+      <textarea id="edit-thought" placeholder="想法" aria-label="想法" rows="1"></textarea>
+      <label class="page">p.<input id="edit-page" inputmode="numeric" autocomplete="off" aria-label="頁碼"></label>
+      <div id="edit-tags" class="chips"></div>
+      <input id="edit-tag" placeholder="＃作品" aria-label="標上作品" autocomplete="off" enterkeyhint="done">
+    </div>
+    <p id="edit-error" class="error" role="alert"></p>
+    <button type="button" id="edit-delete"><svg><use href="#i-trash"/></svg><span></span></button>
+  </form>
+</dialog>
+
+<dialog id="search" class="full" aria-label="找句子">
+  <form id="search-form">
+    <div class="top">
+      <button type="button" class="icon" data-close aria-label="關閉"><svg><use href="#i-x"/></svg></button>
+      <input id="query" type="text" placeholder="字、作品、主題" aria-label="找句子" autocomplete="off" enterkeyhint="search" autofocus>
+    </div>
+  </form>
+  <div id="all-tags" class="chips"></div>
+  <button id="theme" class="save" hidden></button>
+  <p id="search-error" class="error" role="alert"></p>
+  <div id="results" aria-live="polite"></div>
 </dialog>
 
 <dialog id="login" aria-label="輸入通關碼">

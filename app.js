@@ -38,16 +38,19 @@ async function demo(path, body) {
   await new Promise((r) => setTimeout(r, path === '/page' ? 1800 : 250));
   if (path === '/books' && !body) {
     return { books: [['夜裡的房間', 9], ['慢慢走', 4], ['海的另一邊有人在說話', 14], ['沉默練習', 2], ['光', 6], ['屋頂上的植物', 0], ['寫給明天的短信', 0]]
-      .map(([title, days], i) => ({ id: `demo${i}`, title, author: '示範作者', days })) };
+      .map(([title, days], i) => ({ id: `demo${i}`, title, author: '示範作者', days, status: i === 3 || i === 4 ? '已讀完' : '閱讀中', color: '', edited: '1' })) };
   }
-  if (path === '/books') return { id: String(Date.now()), days: 0, ...body };
+  if (path === '/books') return { id: String(Date.now()), days: 0, status: '閱讀中', edited: '1', ...body };
   if (path === '/cover') return { title: '新的一本書', author: '示範作者' };
   if (path === '/save') return { date: '2026-12-30', blockIds: body.quotes.map(() => crypto.randomUUID()) };
   if (path === '/undo') return { ok: true };
+  if (path === '/book') return { ...books.find((b) => b.id === body.id), ...(body.color && { color: body.color }), ...('done' in body && { status: body.done ? '已讀完' : '閱讀中' }) };
+  if (path === '/record') return { thoughtId: body.thought ? 'thought' : '' };
+  if (path === '/theme') return { ids: body.texts.map((_, i) => i).slice(0, 3) };
   if (path.startsWith('/records')) {
     if (/demo[56]$/.test(path)) return { records: [] };
     return { records: [
-      { id: '1', date: '2026-12-02', kind: 'quote', text: '走得慢的人，會先看見影子轉彎。', page: '18' },
+      { id: '1', date: '2026-12-02', kind: 'quote', text: '走得慢的人，會先看見影子轉彎。', page: '18', tags: ['夜行'], thought: '像走在阿嬤家的走廊。', thoughtId: 't1' },
       { id: '2', date: '2026-12-02', kind: 'note', text: '可以用在下一件作品的開頭。', page: '' },
       { id: '3', date: '2026-12-21', kind: 'quote', text: '房間暗下來以後，家具才開始像它們自己。', page: '63' },
       { id: '4', date: '2026-12-21', kind: 'quote', text: '他把沒說完的話折好，放回抽屜最裡面。', page: '64' }] };
@@ -76,6 +79,30 @@ async function toJpeg(file) {
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', 0.85);
   } catch { throw new Error('bad_image'); } finally { URL.revokeObjectURL(url); }
+}
+// 封面的主要顏色：取中間一塊，偏向鮮明的色塊，不被白底和陰影帶走。
+async function coverColor(dataUrl) {
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 48;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, img.width * 0.2, img.height * 0.2, img.width * 0.6, img.height * 0.6, 0, 0, 48, 48);
+  const px = ctx.getImageData(0, 0, 48, 48).data;
+  const bins = new Map();
+  for (let i = 0; i < px.length; i += 4) {
+    const [R, G, B] = [px[i], px[i + 1], px[i + 2]];
+    const key = `${R >> 5},${G >> 5},${B >> 5}`;
+    const bin = bins.get(key) ?? { w: 0, n: 0, sum: [0, 0, 0] };
+    const max = Math.max(R, G, B);
+    bin.w += 0.35 + (max ? (max - Math.min(R, G, B)) / max : 0) * (max / 255);
+    bin.n++;
+    [R, G, B].forEach((v, k) => { bin.sum[k] += v; });
+    bins.set(key, bin);
+  }
+  const top = [...bins.values()].reduce((a, b) => (b.w > a.w ? b : a));
+  return `#${top.sum.map((v) => Math.round(v / top.n).toString(16).padStart(2, '0')).join('')}`;
 }
 const base64 = (dataUrl) => dataUrl.slice(dataUrl.indexOf(',') + 1);
 
@@ -202,7 +229,7 @@ function drawText(card, node) {
       const r = await api('POST', '/save', { bookId: card.bookId, page: card.page, quotes: texts });
       Object.assign(card, { state: 'saved', error: '', blockIds: r.blockIds });
       setRecords(card.bookId, [...(records[card.bookId] ?? []),
-        ...r.blockIds.map((id, i) => ({ id, date: r.date, kind: 'quote', text: texts[i], page: card.page.trim() }))]);
+        ...r.blockIds.map((id, i) => ({ id, date: r.date, kind: 'quote', text: texts[i], page: card.page.trim(), tags: [], thought: '', thoughtId: '' }))]);
     } catch (e) { Object.assign(card, { state: 'ready', error: say(e) }); }
     persist();
     draw(card);
@@ -215,7 +242,8 @@ function drawText(card, node) {
 async function undo(card, button) {
   button.disabled = true;
   try {
-    await api('POST', '/undo', { blockIds: card.blockIds });
+    const thoughts = (records[card.bookId] ?? []).filter((r) => card.blockIds.includes(r.id) && r.thoughtId).map((r) => r.thoughtId);
+    await api('POST', '/undo', { blockIds: [...card.blockIds, ...thoughts] });
     setRecords(card.bookId, (records[card.bookId] ?? []).filter((r) => !card.blockIds.includes(r.id)));
     Object.assign(card, { state: 'ready', error: '' });
     persist();
@@ -225,19 +253,25 @@ async function undo(card, button) {
 
 // ---------- 書櫃 ----------
 
-const COLORS = [['#1f5a41', '#fff'], ['#23395b', '#fff'], ['#8f2d3b', '#fff'], ['#d6b13f', '#111'], ['#5d4a73', '#fff'], ['#c8c5bd', '#111'], ['#262626', '#fff'], ['#56788a', '#fff'], ['#b4c8ae', '#111']];
+const COLORS = ['#1f5a41', '#23395b', '#8f2d3b', '#d6b13f', '#5d4a73', '#c8c5bd', '#262626', '#56788a', '#b4c8ae'];
 let books = store.get('books', []);
+let items = []; // 書櫃上的順序：還在讀的、空白書（null）、讀完的
 let records = store.get('records', {}); // 先顯示上次看到的，再換成最新的
 let open = null; // 翻開的書
 let centre = 0;
 
 const hash = (s) => [...s].reduce((h, ch) => (Math.imul(h, 295) + ch.charCodeAt(0)) >>> 0, 7);
 function paint(node, book) {
-  const [c, ink] = COLORS[hash(book.id) % COLORS.length];
+  const c = /^#[0-9a-f]{6}$/.test(book.color ?? '') ? book.color : COLORS[hash(book.id) % COLORS.length];
+  const [R, G, B] = [1, 3, 5].map((k) => { const v = parseInt(c.slice(k, k + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  const light = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+  const dark = light < 0.2; // 白字和黑字哪個比較清楚
+  const pale = light > 0.7;
   node.style.setProperty('--c', c);
-  node.style.setProperty('--ink', ink);
-  node.style.setProperty('--tint', `color-mix(in srgb, ${c} ${ink === '#fff' ? 17 : 42}%, #fff)`);
-  node.style.setProperty('--c-line', c);
+  node.style.setProperty('--ink', dark ? '#fff' : '#111');
+  node.style.setProperty('--tint', pale ? '#ececec' : `color-mix(in srgb, ${c} ${dark ? 17 : 42}%, #fff)`);
+  node.style.setProperty('--c-line', pale ? '#111' : c);
+  node.classList.toggle('pale', pale);
 }
 
 function bookNode(i, label, ...faces) {
@@ -247,7 +281,12 @@ function bookNode(i, label, ...faces) {
 }
 
 function drawShelf() {
-  const slots = books.map((book, i) => {
+  items = [...books.filter((b) => b.status !== '已讀完'), null, ...books.filter((b) => b.status === '已讀完')];
+  const slots = items.map((book, i) => {
+    if (!book) {
+      return el('div', { className: 'slot new', style: '--t:38px;--tall:.9' }, bookNode(i, '加入新書',
+        el('span', { className: 'face spine' }, icon('plus')), el('span', { className: 'face front' }, icon('plus'))));
+    }
     const h = hash(book.id);
     const thick = 34 + Math.min(book.days ?? 0, 12) * 2; // 讀得越多天越厚
     const tall = 0.9 + (h % 5) * 0.025;
@@ -264,12 +303,10 @@ function drawShelf() {
     slot.style.setProperty('--ss', `min(${Math.round(thick * 0.5)}px, calc((var(--bh)*${tall} - 44px)/${(n * 1.08).toFixed(2)}))`);
     return slot;
   });
-  const add = bookNode(books.length, '加入新書',
-    el('span', { className: 'face spine' }, icon('plus')), el('span', { className: 'face front' }, icon('plus')));
-  const addSlot = el('div', { className: 'slot new', style: '--t:38px;--tall:.9' }, add);
-  for (const s of [...slots, addSlot]) s.setAttribute('role', 'listitem');
-  $('shelf').replaceChildren(...slots, addSlot);
-  goTo(Math.min(centre, books.length), 'instant');
+  slots[items.indexOf(null) + 1]?.classList.add('gap'); // 讀完的書隔開放
+  for (const slot of slots) slot.setAttribute('role', 'listitem');
+  $('shelf').replaceChildren(...slots);
+  goTo(Math.min(centre, items.length - 1), 'instant');
 }
 
 const middle = (slot) => slot.offsetLeft + slot.offsetWidth / 2 - $('shelf').clientWidth / 2;
@@ -279,7 +316,7 @@ function goTo(i, behavior = 'smooth') {
 }
 function tapBook(i) {
   if (i !== centre) return goTo(i);
-  if (books[i]) openBook(books[i]); else $('add').showModal();
+  if (items[i]) openBook(items[i]); else $('add').showModal();
 }
 
 // 滑到中間的書轉成正面，兩旁的露出書背。
@@ -309,13 +346,14 @@ function turn() {
     slot.style.zIndex = Math.round(10 - p * 10);
   });
   if (best === centre && !$('latest').dataset.stale) return;
+  if (best !== centre) greeting = null;
   centre = best;
   delete $('latest').dataset.stale;
   $('latest').hidden = true;
-  if (books[best]) store.set('last', books[best].id);
+  if (items[best]) store.set('last', items[best].id);
   drawLatest();
   clearTimeout(latestTimer);
-  latestTimer = setTimeout(() => books[best] && loadRecords(books[best]), 350);
+  latestTimer = setTimeout(() => items[best] && !records[items[best].id] && loadRecords(items[best]), 350);
 }
 let ticking = false;
 $('shelf').addEventListener('scroll', () => {
@@ -325,37 +363,74 @@ $('shelf').addEventListener('scroll', () => {
 }, { passive: true });
 addEventListener('resize', () => { if (!open && books.length) goTo(centre, 'instant'); });
 
-function drawLatest() {
-  const last = records[books[centre]?.id]?.findLast((r) => r.kind === 'quote');
-  $('latest').hidden = !last;
-  if (last) $('latest-text').textContent = last.text;
+// 打開網站先遇到一句以前記過的；開始滑書之後，改成中間那本最近的一句。
+let greeting; // undefined＝還沒挑，null＝不再顯示
+function pickGreeting() {
+  if (greeting !== undefined) return;
+  const today = new Date().toLocaleDateString('sv-SE');
+  const old = everything().filter((x) => x.r.date && x.r.date < today);
+  if (old.length) greeting = old[Math.floor(Math.random() * old.length)];
 }
-$('latest').onclick = () => openBook(books[centre]);
+function drawLatest() {
+  pickGreeting();
+  const book = items[centre];
+  const last = records[book?.id]?.findLast((r) => r.kind === 'quote');
+  const shown = greeting ?? (last && { r: last, book });
+  $('latest').hidden = !shown;
+  if (!shown) return;
+  $('latest-text').textContent = shown.r.text;
+  $('latest-from').textContent = greeting ? `${shown.book.title}　${shown.r.date.replaceAll('-', '.')}` : '';
+  $('latest').onclick = () => openBook(shown.book, true, shown.r.id);
+}
+const everything = () => books.flatMap((book) => (records[book.id] ?? []).map((r) => ({ r, book })));
 
 function setBooks(list) {
   if (JSON.stringify(list) === JSON.stringify(books) && $('shelf').children.length) return;
   const id = store.get('last', null);
   books = list;
   store.set('books', books);
-  centre = Math.max(0, books.findIndex((b) => b.id === id));
+  centre = placeOf(id);
   $('latest').dataset.stale = '1';
   if (!open) drawShelf();
 }
+function placeOf(id) {
+  const order = [...books.filter((b) => b.status !== '已讀完'), null, ...books.filter((b) => b.status === '已讀完')];
+  return Math.max(0, order.findIndex((b) => b?.id === id));
+}
+// 只重讀在 Notion 有變動的書，一本一本來。
+async function refreshRecords() {
+  const seen = store.get('seen', {});
+  for (const book of books) {
+    if (records[book.id] && seen[book.id] === book.edited) continue;
+    if (!(await loadRecords(book))) return;
+    seen[book.id] = book.edited;
+    store.set('seen', seen);
+  }
+}
+function changeBook(book) {
+  books = books.map((b) => (b.id === book.id ? book : b));
+  store.set('books', books);
+  if (open?.id === book.id) { open = book; drawHead(); }
+}
 async function loadBooks() {
-  try { setBooks((await api('GET', '/books')).books); notice(''); } catch (e) { if (e.message !== 'passcode') notice(say(e)); }
+  try { setBooks((await api('GET', '/books')).books); notice(''); refreshRecords(); } catch (e) { if (e.message !== 'passcode') notice(say(e)); }
 }
 const notice = (text) => { $('notice').textContent = text; };
 
 // ---------- 一本書 ----------
 
 function setRecords(bookId, list) {
+  if (JSON.stringify(records[bookId]) === JSON.stringify(list)) return; // 沒變就不重畫，標亮的句子才不會被洗掉
   records[bookId] = list;
   store.set('records', records);
   if (open?.id === bookId) drawRecords();
-  else if (!open && books[centre]?.id === bookId) drawLatest();
+  else if (!open) drawLatest();
 }
 async function loadRecords(book) {
-  try { setRecords(book.id, (await api('GET', `/records?book=${book.id}`)).records); } catch (e) { if (open) notice(say(e)); }
+  try {
+    setRecords(book.id, (await api('GET', `/records?book=${book.id}`)).records);
+    return true;
+  } catch (e) { if (open) notice(say(e)); return false; }
 }
 function drawRecords() {
   const days = [];
@@ -366,8 +441,15 @@ function drawRecords() {
   }
   $('records').replaceChildren(...days.reverse().map(({ date, items }) => el('section', { className: 'day' },
     el('h2', { textContent: date.replaceAll('-', '.') }),
-    ...items.map((r) => el(r.kind === 'quote' ? 'blockquote' : 'p', { className: r.kind, textContent: r.text },
-      r.page && el('small', { textContent: `p.${r.page}` }))))));
+    ...items.map((r) => {
+      const meta = [r.page && `p.${r.page}`, ...(r.tags ?? []).map((t) => `#${t}`)].filter(Boolean).join('　');
+      const node = el(r.kind === 'quote' ? 'blockquote' : 'p', { className: `entry ${r.kind}`, tabIndex: 0, onclick: () => editRecord(r) }, r.text,
+        r.thought && el('div', { className: 'thought', textContent: r.thought }), el('small', {}, el('span', { textContent: meta }), icon('pen')));
+      node.setAttribute('role', 'button');
+      node.dataset.id = r.id;
+      node.onkeydown = (e) => { if (e.key === 'Enter') editRecord(r); };
+      return node;
+    }))));
   drawEmpty();
 }
 function drawEmpty() {
@@ -387,27 +469,34 @@ async function morph(change, before, after) {
   await t.finished.catch(() => {});
   face()?.style.removeProperty('view-transition-name');
 }
-function openBook(book, push = true) {
+function drawHead() {
+  paint($('book-view'), open);
+  $('book-title').textContent = open.title;
+  $('book-author').textContent = open.author;
+  $('done').setAttribute('aria-pressed', open.status === '已讀完');
+}
+function openBook(book, push = true, recordId = null) {
   if (push) history.pushState({ book: book.id }, '');
   morph(() => {
     open = book;
     notice('');
-    paint($('book-view'), book);
-    $('book-title').textContent = book.title;
-    $('book-author').textContent = book.author;
+    drawHead();
     $('cards').replaceChildren();
     for (const c of cards.filter((x) => x.bookId === book.id).reverse()) draw(c);
     drawRecords();
     $('shelf-view').hidden = true;
     $('book-view').hidden = false;
     scrollTo(0, 0);
+    const target = recordId && document.querySelector(`[data-id="${CSS.escape(recordId)}"]`);
+    if (target) { target.scrollIntoView({ block: 'center' }); target.classList.add('flash'); }
   }, true, false);
   loadRecords(book);
 }
 function closeBook() {
   morph(() => {
     cards = cards.filter((c) => c.state !== 'saved');
-    centre = Math.max(0, books.findIndex((b) => b.id === open.id));
+    centre = placeOf(open.id);
+    greeting = null;
     open = null;
     notice('');
     $('book-view').hidden = true;
@@ -418,6 +507,12 @@ function closeBook() {
   }, false, true);
 }
 $('back').onclick = () => history.back();
+$('done').onclick = async () => {
+  const button = $('done');
+  button.disabled = true;
+  try { changeBook(await api('POST', '/book', { id: open.id, done: open.status !== '已讀完' })); notice(''); } catch (e) { notice(say(e)); }
+  button.disabled = false;
+};
 addEventListener('popstate', (e) => {
   const book = books.find((b) => b.id === e.state?.book);
   if (book) openBook(book, false); else if (open) closeBook();
@@ -431,7 +526,9 @@ $('new-book').onsubmit = async (e) => {
   const button = e.target.querySelector('button');
   button.disabled = true;
   try {
-    const book = await api('POST', '/books', { title: $('new-title').value, author: $('new-author').value });
+    const book = await api('POST', '/books', { title: $('new-title').value, author: $('new-author').value, color: newColor });
+    newColor = undefined;
+    $('add').removeAttribute('style');
     e.target.reset();
     $('add').close();
     store.set('last', book.id);
@@ -439,34 +536,170 @@ $('new-book').onsubmit = async (e) => {
   } catch (err) { $('add-error').textContent = say(err); }
   button.disabled = false;
 };
+let newColor;
 async function readCover(file) {
   const box = document.querySelector('.cover-shot');
   box.classList.add('busy');
   $('add-error').textContent = '';
   try {
-    const r = await api('POST', '/cover', base64(await toJpeg(file)));
+    const photo = await toJpeg(file);
+    newColor = await coverColor(photo);
+    paint($('add'), { id: '', color: newColor });
+    const r = await api('POST', '/cover', base64(photo));
     $('new-title').value = r.title;
     $('new-author').value = r.author;
   } catch (err) { $('add-error').textContent = say(err); }
   box.classList.remove('busy');
 }
 
-for (const id of ['camera', 'library', 'cover']) {
-  $(id).onchange = (e) => {
+for (const id of ['camera', 'library', 'cover', 'recolor']) {
+  $(id).onchange = async (e) => {
     const files = [...e.target.files];
     e.target.value = '';
     if (!files.length) return;
     if (id === 'cover') return readCover(files[0]);
-    const book = open ?? books[centre];
+    if (id === 'recolor') {
+      try { changeBook(await api('POST', '/book', { id: open.id, color: await coverColor(await toJpeg(files[0])) })); notice(''); } catch (err) { notice(say(err)); }
+      return;
+    }
+    const book = open ?? items[centre];
     if (!book) { $('add').showModal(); return readCover(files[0]); } // 停在空白書上拍照＝拍新書封面
     if (!open) openBook(book);
     addPhotos(files, book);
   };
 }
 
+// ---------- 改一句 ----------
+
+let editing = null; // { r, bookId, tags }
+const grow = (t) => { t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
+for (const id of ['edit-text', 'edit-thought']) $(id).addEventListener('input', (e) => grow(e.target));
+const allTags = () => [...new Set(everything().flatMap(({ r }) => r.tags ?? []))];
+const cleanTag = (t) => t.replace(/[\s#＃]+/g, '').slice(0, 30);
+
+function editRecord(r) {
+  if (!r.id) return;
+  editing = { r, bookId: open.id, tags: [...(r.tags ?? [])] };
+  paint($('editor'), open);
+  $('edit-text').value = r.text;
+  $('edit-thought').value = r.thought ?? '';
+  $('edit-page').value = r.page;
+  $('edit-tag').value = '';
+  $('edit-error').textContent = '';
+  $('edit-more').hidden = r.kind !== 'quote';
+  askDelete(false);
+  drawTags();
+  $('editor').showModal();
+  document.activeElement?.blur(); // 先看，要改再點，不要一打開就跳鍵盤
+  grow($('edit-text'));
+  grow($('edit-thought'));
+}
+function drawTags() {
+  $('edit-tags').replaceChildren(...[...new Set([...allTags(), ...editing.tags])].map((t) => {
+    const on = editing.tags.includes(t);
+    const chip = el('button', { type: 'button', className: 'chip', textContent: `#${t}`, onclick: () => {
+      editing.tags = on ? editing.tags.filter((x) => x !== t) : [...editing.tags, t];
+      drawTags();
+    } });
+    chip.setAttribute('aria-pressed', on);
+    return chip;
+  }));
+}
+function addTag() {
+  const t = cleanTag($('edit-tag').value);
+  $('edit-tag').value = '';
+  if (t && !editing.tags.includes(t)) editing.tags.push(t);
+  drawTags();
+}
+$('edit-tag').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTag(); } };
+$('edit-tag').onblur = addTag;
+
+$('editor-form').onsubmit = async (e) => {
+  e.preventDefault();
+  addTag();
+  const { r, bookId, tags } = editing;
+  const next = { text: $('edit-text').value.trim(), page: $('edit-page').value.replace(/[\s#]+/g, ''), tags, thought: $('edit-thought').value.trim() };
+  if (!next.text) return;
+  const edited = next.text !== r.text || next.page !== r.page || next.tags.join() !== (r.tags ?? []).join();
+  const rethought = next.thought !== (r.thought ?? '');
+  if (!edited && !rethought) return $('editor').close();
+  await working(async () => {
+    const { thoughtId } = await api('POST', '/record', { bookId, id: r.id, thoughtId: r.thoughtId || undefined,
+      edit: edited ? { text: next.text, page: next.page, tags } : undefined, thought: rethought ? next.thought : undefined });
+    setRecords(bookId, records[bookId].map((x) => (x.id === r.id ? { ...x, ...next, thoughtId } : x)));
+  });
+};
+function askDelete(sure) {
+  $('edit-delete').dataset.sure = sure ? '1' : '';
+  $('edit-delete').querySelector('span').textContent = sure ? '確定刪除' : '';
+  $('edit-delete').setAttribute('aria-label', sure ? '確定刪除' : '刪除這句');
+}
+$('edit-delete').onclick = () => {
+  if (!$('edit-delete').dataset.sure) return askDelete(true);
+  const { r, bookId } = editing;
+  working(async () => {
+    await api('POST', '/undo', { blockIds: [r.id, r.thoughtId].filter(Boolean) });
+    setRecords(bookId, records[bookId].filter((x) => x.id !== r.id));
+  });
+};
+async function working(task) {
+  const buttons = $('editor').querySelectorAll('button');
+  buttons.forEach((b) => { b.disabled = true; });
+  try { await task(); $('editor').close(); } catch (e) { $('edit-error').textContent = say(e); }
+  buttons.forEach((b) => { b.disabled = false; });
+}
+
+// ---------- 找句子 ----------
+
+$('find').onclick = () => { $('query').value = ''; $('search').showModal(); find(); };
+$('query').oninput = () => find();
+$('search-form').onsubmit = (e) => { e.preventDefault(); $('query').blur(); };
+let searchId = 0;
+function find() {
+  searchId++; // 還在路上的主題結果作廢
+  const q = $('query').value.trim();
+  const tag = /^[#＃]/.test(q) ? cleanTag(q) : '';
+  $('search-error').textContent = '';
+  $('theme').hidden = !q || !!tag;
+  $('theme').disabled = false;
+  $('theme').classList.remove('busy');
+  $('theme').textContent = `找和「${q}」有關的`;
+  $('all-tags').replaceChildren(...(q ? [] : allTags().map((t) => el('button', { className: 'chip', textContent: `#${t}`, onclick: () => { $('query').value = `#${t}`; find(); } }))));
+  const low = q.toLowerCase();
+  drawHits(!q ? [] : everything().filter(({ r }) => (tag ? (r.tags ?? []).some((t) => t.startsWith(tag))
+    : [r.text, r.thought].some((x) => x?.toLowerCase().includes(low)))));
+}
+function drawHits(hits) {
+  $('results').replaceChildren(...hits.map(({ r, book }) => {
+    const node = el('button', { className: 'hit', onclick: () => { $('search').close(); openBook(book, open?.id !== book.id, r.id); } },
+      el('span', { textContent: r.text }), r.thought && el('em', { textContent: r.thought }),
+      el('small', { textContent: [book.title, r.page && `p.${r.page}`].filter(Boolean).join('　') }));
+    paint(node, book);
+    return node;
+  }));
+}
+$('theme').onclick = async () => {
+  const mine = searchId;
+  const all = everything();
+  if (!all.length) return;
+  $('theme').disabled = true;
+  $('theme').classList.add('busy');
+  $('query').blur();
+  try {
+    // 只送句子，不送自己寫的想法
+    const { ids } = await api('POST', '/theme', { theme: $('query').value.trim(), texts: all.map(({ r }) => r.text) });
+    if (mine !== searchId) return;
+    $('search-error').textContent = ids.length ? '' : '沒有相關的句子';
+    $('theme').hidden = true;
+    drawHits(ids.map((i) => all[i]));
+  } catch (e) { if (mine === searchId) { $('search-error').textContent = say(e); $('theme').disabled = false; } }
+  if (mine === searchId) $('theme').classList.remove('busy');
+};
+for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
+
 // ---------- 通關碼 ----------
 
-function askPasscode() { if (!$('login').open) { if ($('add').open) $('add').close(); $('login').showModal(); } }
+function askPasscode() { if (!$('login').open) { for (const d of document.querySelectorAll('dialog[open]')) d.close(); $('login').showModal(); } }
 $('login').oncancel = (e) => e.preventDefault();
 $('login-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -477,6 +710,7 @@ $('login-form').onsubmit = async (e) => {
     setBooks((await api('GET', '/books')).books);
     $('login').close();
     notice('');
+    refreshRecords();
   } catch (err) { $('login-error').textContent = say(err); }
 };
 
@@ -486,7 +720,7 @@ if (key) { store.set('pass', key); history.replaceState(null, '', location.pathn
 
 $('demo-tag').hidden = !DEMO;
 history.replaceState(null, '');
-centre = Math.max(0, books.findIndex((b) => b.id === store.get('last', null)));
+centre = placeOf(store.get('last', null));
 $('latest').dataset.stale = '1';
 if (books.length) drawShelf();
 if (!DEMO && !store.get('pass', '')) askPasscode(); else loadBooks();
