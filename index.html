@@ -45,8 +45,13 @@
       <label class="icon" title="拍封面換顏色"><svg><use href="#i-camera"/></svg><input id="recolor" type="file" accept="image/*" capture="environment" aria-label="拍封面換顏色"></label>
       <button id="done"><svg><use href="#i-check"/></svg>讀完</button>
     </div>
-    <h1 id="book-title"></h1>
-    <p id="book-author"></p>
+    <div id="name">
+      <div>
+        <h1 id="book-title"></h1>
+        <p id="book-author"></p>
+      </div>
+      <button id="rename" class="icon" aria-label="改書名和作者"><svg><use href="#i-pen"/></svg></button>
+    </div>
   </header>
   <div id="cards" aria-live="polite"></div>
   <div id="records"></div>
@@ -89,6 +94,18 @@
     </div>
     <p id="edit-error" class="error" role="alert"></p>
     <button type="button" id="edit-delete"><svg><use href="#i-trash"/></svg><span></span></button>
+  </form>
+</dialog>
+
+<dialog id="renamer" class="full" aria-label="書名和作者">
+  <form id="rename-form">
+    <div class="top">
+      <button type="button" class="icon" data-close aria-label="關閉"><svg><use href="#i-x"/></svg></button>
+      <button class="save">存</button>
+    </div>
+    <textarea id="rename-title" placeholder="書名" aria-label="書名" rows="1" required></textarea>
+    <input id="rename-author" placeholder="作者" aria-label="作者" autocomplete="off">
+    <p id="rename-error" class="error" role="alert"></p>
   </form>
 </dialog>
 

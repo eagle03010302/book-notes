@@ -44,7 +44,7 @@ async function demo(path, body) {
   if (path === '/cover') return { title: '新的一本書', author: '示範作者' };
   if (path === '/save') return { date: '2026-12-30', blockIds: body.quotes.map(() => crypto.randomUUID()) };
   if (path === '/undo') return { ok: true };
-  if (path === '/book') return { ...books.find((b) => b.id === body.id), ...(body.color && { color: body.color }), ...('done' in body && { status: body.done ? '已讀完' : '閱讀中' }) };
+  if (path === '/book') return { ...books.find((b) => b.id === body.id), ...(body.color && { color: body.color }), ...(body.title && { title: body.title, author: body.author }), ...('done' in body && { status: body.done ? '已讀完' : '閱讀中' }) };
   if (path === '/record') return { thoughtId: body.thought ? 'thought' : '' };
   if (path === '/theme') return { ids: body.texts.map((_, i) => i).slice(0, 3) };
   if (path.startsWith('/records')) {
@@ -534,7 +534,30 @@ $('done').onclick = async () => {
   try { changeBook(await api('POST', '/book', { id: open.id, done: open.status !== '已讀完' })); notice(''); } catch (e) { notice(say(e)); }
   button.disabled = false;
 };
+const isEnter = (e) => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229; // 選注音候選字的 Enter 不算
+$('name').onclick = () => {
+  $('rename-title').value = open.title;
+  $('rename-author').value = open.author;
+  $('rename-error').textContent = '';
+  $('renamer').showModal();
+  document.activeElement?.blur();
+  grow($('rename-title'));
+};
+$('rename-title').oninput = (e) => grow(e.target);
+$('rename-title').onkeydown = (e) => { if (isEnter(e)) { e.preventDefault(); $('rename-author').focus(); } };
+$('rename-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const title = $('rename-title').value.replace(/\s+/g, ' ').trim();
+  const author = $('rename-author').value.trim();
+  if (!title) return $('rename-title').focus();
+  if (title === open.title && author === open.author) return $('renamer').close();
+  const button = e.target.querySelector('.save');
+  button.disabled = true;
+  try { changeBook(await api('POST', '/book', { id: open.id, title, author })); $('renamer').close(); } catch (err) { $('rename-error').textContent = say(err); }
+  button.disabled = false;
+};
 addEventListener('popstate', (e) => {
+  $('renamer').close();
   const book = books.find((b) => b.id === e.state?.book);
   if (book) openBook(book, false); else if (open) closeBook();
 });
@@ -632,7 +655,7 @@ function addTag() {
   if (t && !editing.tags.includes(t)) editing.tags.push(t);
   drawTags();
 }
-$('edit-tag').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTag(); } };
+$('edit-tag').onkeydown = (e) => { if (isEnter(e)) { e.preventDefault(); addTag(); } };
 $('edit-tag').onblur = addTag;
 
 $('editor-form').onsubmit = async (e) => {

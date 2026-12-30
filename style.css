@@ -52,6 +52,11 @@ input[type=file] { position:absolute; inset:0; opacity:0; width:100%; height:100
 #done { display:flex; align-items:center; gap:6px; height:40px; margin-left:6px; padding:0 16px 0 12px; border:1.5px solid currentColor; border-radius:20px; font-size:15px; font-weight:600; }
 #done[aria-pressed=true] { background:var(--ink); color:var(--c); border-color:var(--ink); }
 h1 { font-size:34px; line-height:1.25; font-weight:600; letter-spacing:.02em; text-wrap:balance; }
+#name { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; margin-right:-14px; cursor:pointer; }
+#name > div { min-width:0; overflow-wrap:anywhere; }
+#rename { margin:0 0 -12px; }
+#rename svg { width:20px; height:20px; }
+#rename-title { font-size:30px; line-height:1.35; font-weight:600; }
 #book-author { font-size:15px; margin-top:8px; }
 #records { padding:0 24px; }
 .day { padding-top:34px; }
