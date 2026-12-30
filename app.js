@@ -287,6 +287,10 @@ $('login-form').onsubmit = async (e) => {
   } catch (err) { $('login-error').textContent = say(err); }
 };
 
+// 掃 QR code 登入：通關碼放在 # 後面，不會送到網頁伺服器，讀完就從網址拿掉。
+const key = new URLSearchParams(location.hash.slice(1)).get('k');
+if (key) { store.set('pass', key); history.replaceState(null, '', location.pathname + location.search); }
+
 $('demo-tag').hidden = !DEMO;
 if (book) $('book-title').textContent = book.title;
 for (const c of [...cards].reverse()) draw(c);
