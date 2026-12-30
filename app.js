@@ -269,10 +269,31 @@ function paint(node, book) {
   const pale = light > 0.7;
   node.style.setProperty('--c', c);
   node.style.setProperty('--ink', dark ? '#fff' : '#111');
-  node.style.setProperty('--tint', pale ? '#ececec' : `color-mix(in srgb, ${c} ${dark ? 17 : 42}%, #fff)`);
-  node.style.setProperty('--c-line', pale ? '#111' : c);
   node.classList.toggle('pale', pale);
+  node.classList.toggle('deep', light < 0.05); // 黑底時要描邊才看得見
+  node.dataset.tone = pale ? 'pale' : dark ? 'dark' : 'mid';
+  tone(node);
 }
+
+// 標記和線條的顏色要看底色是黑是白
+const isDark = () => 'dark' in document.documentElement.dataset;
+function tone(node) {
+  const [c, t] = [node.style.getPropertyValue('--c'), node.dataset.tone];
+  const line = isDark() ? (t === 'dark' ? `color-mix(in srgb, ${c} 50%, #fff)` : c) : t === 'pale' ? '#111' : c;
+  const tint = t === 'pale' ? (isDark() ? '#3a3a3a' : '#ececec')
+    : isDark() ? `color-mix(in srgb, ${line} 32%, #111)` : `color-mix(in srgb, ${c} ${t === 'dark' ? 17 : 42}%, #fff)`;
+  node.style.setProperty('--c-line', line);
+  node.style.setProperty('--tint', tint);
+}
+function drawFlip() { $('flip').setAttribute('aria-pressed', isDark()); }
+$('flip').onclick = () => {
+  document.documentElement.toggleAttribute('data-dark');
+  try { localStorage.setItem('dark', isDark()); } catch { /* 無痕模式 */ }
+  document.querySelector('[name=theme-color]').content = isDark() ? '#111111' : '#ffffff';
+  for (const node of document.querySelectorAll('[data-tone]')) tone(node);
+  drawFlip();
+};
+drawFlip();
 
 function bookNode(i, label, ...faces) {
   const node = el('button', { className: 'book', onclick: () => tapBook(i) }, ...faces);
